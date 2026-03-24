@@ -1,0 +1,113 @@
+import numpy as np
+from scipy.optimize import least_squares
+
+beta11 = -6.94497863247864
+beta22 = -6.72820512820513
+beta12 = 3.77204301075269
+
+# Defined BEFORE use
+Qp, Qo = (2404 + 1200), (1984 + 900)
+
+vott = (-0.2454262 / -0.0414639)
+vosd = 0.0245026
+
+gamma_pt = vott * 4
+gamma_pf = vott * 10
+gamma_ot = vott * 4 + vosd * 253.06
+gamma_of = vott * 10 + vosd * 253.06
+
+delta_t = 0.15 * vott * 4
+delta_f = 0.15 * vott * 10
+
+Kt, Kf = 1200.0, 3600.0
+
+#inverse demand matrix
+beta_matrix = np.array([
+    [beta11, beta12],
+    [beta12, beta22]
+])
+inv_beta = np.linalg.inv(beta_matrix)
+
+# Extract partial derivatives directly from the inverted matrix
+P11, P12 = inv_beta[0, 0], inv_beta[0, 1]
+P21, P22 = inv_beta[1, 0], inv_beta[1, 1]
+
+# Correctly defined inverse demand functions: P = B_inv * (v - Q)
+def P_p(v_p, v_o): return P11 * (v_p - Qp) + P12 * (v_o - Qo)
+def P_o(v_p, v_o): return P21 * (v_p - Qp) + P22 * (v_o - Qo)
+
+#cost functions
+def c_pf(v_pf): return gamma_pf + delta_f * ((v_pf/Kf) ** 4)
+def c_of(v_of): return gamma_of + delta_f * ((v_of/Kf) ** 4)
+def c_pt(v_pt): return gamma_pt + delta_t * ((v_pt/Kt) ** 4)
+def c_ot(v_ot): return gamma_ot + delta_t * ((v_ot/Kt) ** 4)
+
+def MC_pt(v_pt): return gamma_pt + 5 * delta_t * ((v_pt/Kt) ** 4)
+def MC_pf(v_pf): return gamma_pf + 5 * delta_f * ((v_pf/Kf) ** 4)
+def MC_ot(v_ot): return gamma_ot + 5 * delta_t * ((v_ot/Kt) ** 4)
+def MC_of(v_of): return gamma_of + 5 * delta_f * ((v_of/Kf) ** 4)
+
+def c_prime_pf(v_pf): return 4 * (delta_f/Kf) * ((v_pf/Kf) ** 3)
+def c_prime_of(v_of): return 4 * (delta_f/Kf) * ((v_of/Kf) ** 3)
+
+#SYSTEM OF EQN
+def traffic_system(vars):
+    v_pt, v_pf, v_ot, v_of = vars
+
+    # Total volumes
+    v_p = v_pt + v_pf
+    v_o = v_ot + v_of
+
+
+    eps = 1e-8
+    lam1 = (MC_pf(v_pf) - MC_pt(v_pt)) / (c_prime_pf(v_pf) + eps)
+    lam2 = (MC_of(v_of) - MC_ot(v_ot)) / (c_prime_of(v_of) + eps)
+
+
+    eq34 = P_p(v_p, v_o) - (MC_pt(v_pt) + lam1 * P11 + lam2 * P21)
+    eq35 = P_p(v_p, v_o) - c_pf(v_pf)
+    eq36 = P_o(v_p, v_o) - (MC_ot(v_ot) + lam1 * P12 + lam2 * P22)
+    eq37 = P_o(v_p, v_o) - c_of(v_of)
+
+    return [eq34, eq35, eq36, eq37]
+
+#SOLVING
+initial_guess = [1200.0, 2000.0, 700.0, 1500.0]
+
+# least_squares ensures v >= 0
+result = least_squares(traffic_system, initial_guess, bounds=(0, np.inf))
+
+if result.success:
+    print("Solution converged successfully!")
+    print(f"v_pt = {result.x[0]:.4f}")
+    print(f"v_pf = {result.x[1]:.4f}")
+    print(f"v_ot = {result.x[2]:.4f}")
+    print(f"v_of = {result.x[3]:.4f}")
+    #get volume
+    v_pt_sol, v_pf_sol, v_ot_sol, v_of_sol = result.x
+    v_p_sol = v_pt_sol + v_pf_sol
+    v_o_sol = v_ot_sol + v_of_sol
+
+    #sub into eqns
+    price_p = P_p(v_p_sol, v_o_sol)
+    price_o = P_o(v_p_sol, v_o_sol)
+    cost_pt = c_pt(v_pt_sol)
+    cost_ot = c_ot(v_ot_sol)
+    cost_pf = c_pf(v_pf_sol)
+    cost_of = c_of(v_of_sol)
+    mc_pt = MC_pt(v_pt_sol)
+    mc_ot = MC_ot(v_ot_sol)
+    # Calculate the TRUE tolls
+    true_toll_p = price_p - c_pt(v_pt_sol)
+    true_toll_o = price_o - c_ot(v_ot_sol)
+
+    print("Assumption verification P_p - c_pf = 0:", price_p - cost_pf)
+    print("Assumption verification P_o - c_of = 0:", price_o - cost_of)
+    print("Toll price peak P_p - c_pt:", true_toll_p)
+    print("Toll price peak P_o - c_ot:", true_toll_o)
+    print("P_p, P_o, c_pt, c_ot, c_pf, c_of:", price_p, price_o, cost_pt, cost_ot, cost_pf, cost_of)
+    print("Residuals:", result.fun)
+    print("Inverse Beta Matrix:", inv_beta)
+
+else:
+    print("Solver failed to converge. Message:", result.message)
