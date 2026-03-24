@@ -1,0 +1,199 @@
+import numpy as np
+import pandas as pd
+import random
+import datetime
+
+# --- SEEDING ---
+SEED_VALUE = 67
+np.random.seed(SEED_VALUE)
+random.seed(SEED_VALUE)
+# --------------------------------------------
+
+#PARAMETERS
+num_responses = 10000
+
+#Value of Time
+vot_mean = 121.67
+vot_std = vot_mean*0.7
+vot_logstd = np.sqrt(np.log(1 + ((vot_std ** 2)/(vot_mean **2))))
+vot_logmean = np.log(vot_mean) - (vot_logstd ** 2)/2
+
+#Gas Expenditure
+gas_mean = 920
+gas_std = 469
+gas_logstd =  np.sqrt(np.log(1 + ((gas_std ** 2)/(gas_mean **2))))
+gas_logmean = np.log(gas_mean) - (gas_logstd ** 2)/2
+
+#Switching Proportion
+switch = 0.7
+
+#Travel time(for NLOGIT) McKinley- data taken from Google Maps Traffic API, 7-16 minutes to clear McKinley during 7PM
+# we treat the 7-16 as a 95% confidence interval, following a log-normal distribution hence
+ttime_mean1_p = (np.log(16) + np.log(7)) / 2
+ttime_std1_p = (np.log(16) - np.log(7)) / 6
+
+#Travel time(for NLOGIT) Kalayaan - data taken from Google Maps Traffic API, 10-26 minutes to clear Kalayaan(2.7km) during 7PM
+ttime_mean2_p = (np.log(26) + np.log(10)) / 2
+ttime_std2_p = (np.log(26) - np.log(10)) / 6
+
+#Travel time McKinley - 4-7 minutes during 1030PM
+ttime_mean1_o = (np.log(12) + np.log(4)) / 2
+ttime_std1_o = (np.log(12) - np.log(4)) / 6
+
+#Travel time Kalayaan - 6-16 minutes during 1030PM
+ttime_mean2_o = (np.log(16) + np.log(6)) / 2
+ttime_std2_o = (np.log(16) - np.log(6)) / 6
+
+# Travel time schedule
+# These weights represent the relative volume of cars for each hour (0 to 23).
+# Higher numbers = more likely to generate a time in that hour.
+traffic_weights = [
+    10, 0, 0, 0, 0, 0,       # 00:00 - 05:59
+    0, 0, 0,             # 06:00 - 08:59
+    0, 0, 0, 0, 0, 0, # 09:00 - 14:59
+    0, 0, 20, 25,         # 15:00 - 18:59
+    35, 25, 15, 10, 10         # 19:00 - 23:59
+]
+
+hours_of_day = list(range(24))
+
+peak_hours = {17, 18, 19, 20}
+offpeak_hours = {21, 22, 23, 24}
+
+dummy_date = datetime.date.today()
+ideal_time = datetime.time(20, 00, 00)
+ideal_dt = datetime.datetime.combine(dummy_date, ideal_time)
+
+#DRIVER BEHAVIOR DATA
+COEFF_COST = -0.05  # How much one driver hates losing 1 peso
+PREF_PEAK = 0.0     # driver preference to travel during peak hours
+PREF_OFFPEAK = 0.0
+
+#CONGESTION PRICING
+TOLL_MCK_PEAK = 0
+TOLL_KAL_PEAK = 0
+TOLL_MCK_OFFPEAK = 0
+TOLL_KAL_OFFPEAK = 0
+
+# 2. GENERATE DATA
+data = []
+
+for i in range(num_responses):
+
+    # --- Generate Value of Time ---
+    raw_vot = np.random.lognormal(vot_logmean, vot_logstd)
+    raw_vot = max(0, raw_vot)
+    vot_final = raw_vot
+    vot_per_minute = raw_vot / 60
+    beta_ttime = vot_per_minute * COEFF_COST * 2
+
+    # --- Generate Gas Prices ---
+    random_gas = np.random.lognormal(gas_logmean, gas_logstd)
+    gas_per_min = 1.75 * random_gas / 600 #60 minutes, 10 hours
+
+    # --- Generate travel time ---
+    ttime_mck_p = np.random.lognormal(ttime_mean1_p, ttime_std1_p)
+    ttime_kal_p = np.random.lognormal(ttime_mean2_p, ttime_std2_p)
+    ttime_mck_o = np.random.lognormal(ttime_mean1_o, ttime_std1_o)
+    ttime_kal_o = np.random.lognormal(ttime_mean2_o, ttime_std2_o)
+
+    # --- Generate gas costs ---
+    cost_mck_p = TOLL_MCK_PEAK + gas_per_min * ttime_mck_p
+    cost_kal_p = gas_per_min * ttime_kal_p
+    cost_mck_o = TOLL_MCK_OFFPEAK + gas_per_min * ttime_mck_o
+    cost_kal_o = gas_per_min * ttime_kal_o
+
+    # --- Generate Peak travel schedule
+    peak_hour = random.choice([17, 18, 19, 20])
+    peak_min = random.randint(0, 59)
+    peak_time_obj = datetime.time(peak_hour, peak_min, 0)
+
+    # --- Generate Off Peak travel schedule
+    offpeak_hour = random.choice([21, 22, 23])
+    offpeak_min = random.randint(0, 59)
+    offpeak_time_obj = datetime.time(offpeak_hour, offpeak_min, 0)
+    if offpeak_hour < 12:
+        offpeak_date = dummy_date + datetime.timedelta(days=1)
+    else:
+        offpeak_date = dummy_date
+    offpeak_dt = datetime.datetime.combine(offpeak_date, offpeak_time_obj)
+
+    delay_in_minutes = abs((ideal_dt - offpeak_dt).total_seconds()) / 60
+
+    # --- Generate SCHEDULE DELAY ---
+    beta_sdelay = 0.5 * beta_ttime
+    sd_mck_p = 0
+    sd_kal_p = 0
+    sd_mck_o = delay_in_minutes
+    sd_kal_o = delay_in_minutes
+
+    # --- Generate nest error ---
+    nest_err_peak = np.random.normal(0, 0.5)
+    nest_err_offpeak = np.random.normal(0, 0.5)
+
+    # --- Generate utility for all 4 roads so the drive may choose---
+    u_mck_p = (beta_ttime * ttime_mck_p) + (COEFF_COST * cost_mck_p) + PREF_PEAK + nest_err_peak + np.random.gumbel(0, 1) + (sd_mck_p * beta_sdelay)
+    u_kal_p = (beta_ttime * ttime_kal_p) + (COEFF_COST * cost_kal_p) + PREF_PEAK + nest_err_peak + np.random.gumbel(0, 1) + (sd_kal_p * beta_sdelay)
+
+    u_mck_o = (beta_ttime * ttime_mck_o) + (COEFF_COST * cost_mck_o) + PREF_OFFPEAK + nest_err_offpeak + np.random.gumbel(0, 1) + (sd_mck_o * beta_sdelay)
+    u_kal_o = (beta_ttime * ttime_kal_o) + (COEFF_COST * cost_kal_o) + PREF_OFFPEAK + nest_err_offpeak + np.random.gumbel(0, 1) + (sd_kal_o * beta_sdelay)
+
+
+    # --- road choice and time ---
+
+    utilities = {
+        "McK.Peak": u_mck_p,
+        "Kal.Peak": u_kal_p,
+        "McK.OffPeak": u_mck_o,
+        "Kal.OffPeak": u_kal_o
+    }
+    final_choice = max(utilities, key=utilities.get)
+
+
+    # --- generate travel timestamp ---
+    if "Peak" in final_choice and "Off" not in final_choice:
+        time_final = str(peak_time_obj)
+        time_state = "PEAK"
+    else:
+        time_final = str(offpeak_time_obj)
+        time_state = "OFF-PEAK"
+
+    if time_state == "PEAK":
+      # --- Generate Willingness to Pay PEAK---
+      wtp = 1.3*vot_final
+
+    elif time_state == "OFF-PEAK":
+
+      # --- Generate Willingness to Pay OFF-PEAK---
+      wtp = 0.7*vot_final
+
+    else:
+      wtp = 0.8*vot_final
+
+    # --- Generate Off-peak to Peak Switch ---
+    switch_p = None
+    if time_state == "OFF-PEAK" and "Kal" in final_choice:
+      aduric = random.randint(0,100)
+      if aduric < 100*switch:
+        switch_p = wtp
+      else:
+        switch_p = None
+
+
+
+    # --- Append Row ---
+    data.append([final_choice, vot_final, gas_per_min, time_final, time_state,
+                 ttime_mck_p, ttime_kal_p, ttime_mck_o, ttime_kal_o,
+                 cost_mck_p, cost_kal_p, cost_mck_o, cost_kal_o,
+                 sd_mck_p, sd_kal_p, sd_mck_o, sd_kal_o,
+                 wtp, switch_p])
+
+# 3. CREATE DATAFRAME & EXPORT
+df_result = pd.DataFrame(data, columns=["Final Choice", "VOT", "Gas per min", "Time", "Time State",
+                                        "TTime_McK.Peak", "TTime_Kal.Peak", "TTime_McK.OffPeak", "TTime_Kal.OffPeak",
+                                        "TCost_McK.Peak", "TCost_Kal.Peak", "TCost_McK.OffPeak", "TCost_Kal.OffPeak",
+                                        "SDelay_McK.Peak", "SDelay_Kal.Peak", "SDelay_McK.OffPeak", "SDelay_Kal.OffPeak",
+                                        "WTP for Toll", "Switching Price"])
+
+print(df_result)
+df_result.to_csv("THESIS_DATA.csv", index=False)
